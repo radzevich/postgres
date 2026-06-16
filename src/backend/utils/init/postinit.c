@@ -27,6 +27,7 @@
 #include "access/xact.h"
 #include "access/xlog.h"
 #include "access/xloginsert.h"
+#include "catalog/index.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_authid.h"
 #include "catalog/pg_collation.h"
@@ -1267,6 +1268,17 @@ InitPostgres(const char *in_dbname, Oid dboid,
 
 	/* Initialize this backend's session state. */
 	InitializeSession();
+
+	/*
+	 * If crash/archive recovery reset unlogged relations during this startup,
+	 * any unlogged index on a logged table (CREATE UNLOGGED INDEX) is now empty
+	 * but still marked valid.  Invalidate such indexes in this database, inside
+	 * the startup transaction, so the planner ignores them until REINDEX.  Done
+	 * here -- before process_session_preload_libraries() -- so that no
+	 * user-loaded code can run a query against a stale index first.
+	 */
+	if (!bootstrap && OidIsValid(MyDatabaseId) && XLogUnloggedRelsWereReset())
+		InvalidateResetUnloggedIndexes();
 
 	/*
 	 * If this is an interactive session, load any libraries that should be

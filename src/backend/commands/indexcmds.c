@@ -752,6 +752,27 @@ DefineIndex(ParseState *pstate,
 				 errmsg("cannot create indexes on temporary tables of other sessions")));
 
 	/*
+	 * CREATE UNLOGGED INDEX is restricted to plain secondary indexes.  An
+	 * unlogged index is reset to empty after an unclean shutdown, which would
+	 * silently break a uniqueness/exclusion guarantee, so reject those.  It is
+	 * also meaningless on a temporary table (already non-WAL-logged and
+	 * session-local).
+	 */
+	if (stmt->unlogged)
+	{
+		if (stmt->unique || stmt->primary || stmt->isconstraint ||
+			stmt->excludeOpNames != NIL)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("cannot create an unlogged unique, primary key, or exclusion index"),
+					 errdetail("An unlogged index is emptied on crash recovery, which would void the constraint guarantee.")));
+		if (rel->rd_rel->relpersistence == RELPERSISTENCE_TEMP)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("cannot create an unlogged index on a temporary table")));
+	}
+
+	/*
 	 * Unless our caller vouches for having checked this already, insist that
 	 * the table not be in use by our own session, either.  Otherwise we might
 	 * fail to make entries in the new index (for instance, if an INSERT or
@@ -1231,6 +1252,8 @@ DefineIndex(ParseState *pstate,
 		flags |= INDEX_CREATE_PARTITIONED;
 	if (stmt->primary)
 		flags |= INDEX_CREATE_IS_PRIMARY;
+	if (stmt->unlogged)
+		flags |= INDEX_CREATE_UNLOGGED;
 
 	/*
 	 * If the table is partitioned, and recursion was declined but partitions
@@ -1519,6 +1542,7 @@ DefineIndex(ParseState *pstate,
 														parentIndex,
 														attmap,
 														NULL);
+					/* generateClonedIndexStmt() preserves the unlogged property */
 
 					/*
 					 * Recurse as the starting user ID.  Callee will use that

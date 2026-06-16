@@ -72,6 +72,8 @@ extern void index_check_primary_key(Relation heapRel,
 #define	INDEX_CREATE_PARTITIONED			(1 << 5)
 #define INDEX_CREATE_INVALID				(1 << 6)
 #define INDEX_CREATE_SUPPRESS_PROGRESS		(1 << 7)
+/* CREATE UNLOGGED INDEX: build an unlogged index on a logged (permanent) table */
+#define INDEX_CREATE_UNLOGGED				(1 << 8)
 
 extern Oid	index_create(Relation heapRelation,
 						 const char *indexRelationName,
@@ -155,6 +157,7 @@ extern void index_build(Relation heapRelation,
 extern void validate_index(Oid heapId, Oid indexId, Snapshot snapshot);
 
 extern void index_set_state_flags(Oid indexId, IndexStateFlagsAction action);
+extern void InvalidateResetUnloggedIndexes(void);
 
 extern Oid	IndexGetRelation(Oid indexId, bool missing_ok);
 

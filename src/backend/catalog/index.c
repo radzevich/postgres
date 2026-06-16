@@ -26,6 +26,7 @@
 #include "access/amapi.h"
 #include "access/attmap.h"
 #include "access/heapam.h"
+#include "access/relation.h"
 #include "access/multixact.h"
 #include "access/relscan.h"
 #include "access/tableam.h"
@@ -790,6 +791,21 @@ index_create(Relation heapRelation,
 	shared_relation = heapRelation->rd_rel->relisshared;
 	mapped_relation = RelationIsMapped(heapRelation);
 	relpersistence = heapRelation->rd_rel->relpersistence;
+
+	/*
+	 * CREATE UNLOGGED INDEX: the caller requested an unlogged index.  Downgrade
+	 * a permanent table's index to unlogged so it writes no WAL; the heap stays
+	 * durable.  A temporary table's index remains temporary, and an unlogged
+	 * table's index is already unlogged, so only PERMANENT is affected.  Callers
+	 * gate this flag to plain (non-constraint, non-unique) indexes; see
+	 * DefineIndex().  After an unclean shutdown such an index is reset to empty
+	 * by ResetUnloggedRelations() and then marked invalid on first connection
+	 * to its database (see InvalidateResetUnloggedIndexes(), called from
+	 * InitPostgres()), so the planner ignores it until it is rebuilt.
+	 */
+	if ((flags & INDEX_CREATE_UNLOGGED) &&
+		relpersistence == RELPERSISTENCE_PERMANENT)
+		relpersistence = RELPERSISTENCE_UNLOGGED;
 
 	/*
 	 * check parameters
@@ -3593,6 +3609,101 @@ index_set_state_flags(Oid indexId, IndexStateFlagsAction action)
 	CatalogTupleUpdate(pg_index, &indexTuple->t_self, indexTuple);
 
 	table_close(pg_index, RowExclusiveLock);
+}
+
+/*
+ * InvalidateResetUnloggedIndexes
+ *
+ * Crash/archive recovery resets every unlogged relation to the (empty) INIT
+ * fork.  For an unlogged index built on a logged (permanent) table -- as
+ * created by CREATE UNLOGGED INDEX -- this leaves the index empty while it is
+ * still marked valid, which would silently produce wrong query results.
+ *
+ * Scan pg_index in the current database and mark every such index invalid, so
+ * the planner ignores it until it is rebuilt with REINDEX.  (We clear only
+ * indisvalid; indisready is left as-is, matching DROP INDEX CONCURRENTLY, so
+ * the empty index is still maintained by DML and a plain REINDEX restores it.)
+ *
+ * The scan is self-gating by storage size: crash recovery copies the (empty)
+ * INIT fork over the main fork, so a reset index has a main fork no larger than
+ * its INIT fork, whereas a populated index -- including one rebuilt by REINDEX
+ * -- is strictly larger and is left alone.  Hence the scan may run on every
+ * connection while XLogUnloggedRelsWereReset() is set, with no per-database
+ * bookkeeping, and it never undoes a REINDEX.
+ *
+ * Called from InitPostgres once we are connected to a specific database.  Must
+ * run inside a transaction.
+ */
+void
+InvalidateResetUnloggedIndexes(void)
+{
+	Relation	indrel;
+	SysScanDesc scan;
+	HeapTuple	tup;
+	List	   *candidates = NIL;
+	ListCell   *lc;
+
+	/*
+	 * First collect candidate index OIDs: still-valid indexes whose own
+	 * relation is unlogged but whose table is permanent (i.e. built with CREATE
+	 * UNLOGGED INDEX on a logged table).  Defer the emptiness test, which opens
+	 * the index, until after the pg_index scan has been closed.
+	 */
+	indrel = table_open(IndexRelationId, AccessShareLock);
+	scan = systable_beginscan(indrel, InvalidOid, false, NULL, 0, NULL);
+	while (HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		Form_pg_index idx = (Form_pg_index) GETSTRUCT(tup);
+
+		if (!idx->indisvalid)
+			continue;
+		if (get_rel_persistence(idx->indexrelid) != RELPERSISTENCE_UNLOGGED)
+			continue;
+		if (get_rel_persistence(idx->indrelid) != RELPERSISTENCE_PERMANENT)
+			continue;
+
+		candidates = lappend_oid(candidates, idx->indexrelid);
+	}
+	systable_endscan(scan);
+	table_close(indrel, AccessShareLock);
+
+	foreach(lc, candidates)
+	{
+		Oid			indexoid = lfirst_oid(lc);
+		Relation	irel;
+		Relation	hrel;
+		Oid			heapoid;
+		bool		index_empty;
+		bool		heap_has_data;
+
+		irel = relation_open(indexoid, AccessShareLock);
+		index_empty = RelationGetNumberOfBlocksInFork(irel, MAIN_FORKNUM) <=
+			RelationGetNumberOfBlocksInFork(irel, INIT_FORKNUM);
+		heapoid = irel->rd_index->indrelid;
+		relation_close(irel, AccessShareLock);
+
+		/* a populated (or already-rebuilt) index was not reset; leave it */
+		if (!index_empty)
+			continue;
+
+		/*
+		 * An empty index on an empty table is correct, not stale, so skip it.
+		 * This keeps a freshly-created unlogged index (built empty) valid and
+		 * avoids "bouncing" an unlogged index on a still-empty table.  Only when
+		 * the heap actually holds data does an empty index mean lost entries.
+		 */
+		hrel = relation_open(heapoid, AccessShareLock);
+		heap_has_data = RelationGetNumberOfBlocks(hrel) > 0;
+		relation_close(hrel, AccessShareLock);
+		if (!heap_has_data)
+			continue;
+
+		index_set_state_flags(indexoid, INDEX_DROP_CLEAR_VALID);
+		ereport(LOG,
+				(errmsg("unlogged index \"%s\" was emptied by crash recovery and marked invalid",
+						get_rel_name(indexoid)),
+				 errhint("Rebuild it with REINDEX.")));
+	}
 }
 
 

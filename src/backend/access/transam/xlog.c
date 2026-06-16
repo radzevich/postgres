@@ -469,6 +469,14 @@ typedef struct XLogCtlData
 	/* Fake LSN counter, for unlogged relations. */
 	pg_atomic_uint64 unloggedLSN;
 
+	/*
+	 * Set once, during StartupXLOG, when crash/archive recovery reset unlogged
+	 * relations to their INIT fork this startup.  Backends read it (no lock; it
+	 * is written before any backend connects) to invalidate now-empty unlogged
+	 * indexes that sit on logged tables.  See XLogUnloggedRelsWereReset().
+	 */
+	bool		unloggedRelsReset;
+
 	/* Time and LSN of last xlog segment switch. Protected by WALWriteLock. */
 	pg_time_t	lastSegSwitchTime;
 	XLogRecPtr	lastSegSwitchLSN;
@@ -6345,7 +6353,17 @@ StartupXLOG(void)
 	 * end-of-recovery steps fail.
 	 */
 	if (InRecovery)
+	{
 		ResetUnloggedRelations(UNLOGGED_RELATION_INIT);
+
+		/*
+		 * The reset above emptied every unlogged relation, including any
+		 * unlogged index sitting on a logged (permanent) table.  Such an index
+		 * is now empty but still marked valid, so flag that backends must
+		 * invalidate them (see XLogUnloggedRelsWereReset / InitPostgres).
+		 */
+		XLogCtl->unloggedRelsReset = true;
+	}
 
 	/*
 	 * Pre-scan prepared transactions to find out the range of XIDs present.
@@ -6878,6 +6896,21 @@ GetRecoveryState(void)
 	SpinLockRelease(&XLogCtl->info_lck);
 
 	return retval;
+}
+
+/*
+ * Did crash/archive recovery reset unlogged relations during this startup?
+ *
+ * When true, every unlogged relation was emptied from its INIT fork, so any
+ * unlogged index on a logged table is now empty but still marked valid and
+ * must be invalidated before it is used (see InitPostgres).  The flag is set
+ * once in StartupXLOG before any backend connects, so it is read without a
+ * lock.
+ */
+bool
+XLogUnloggedRelsWereReset(void)
+{
+	return XLogCtl->unloggedRelsReset;
 }
 
 /*
