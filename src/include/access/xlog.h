@@ -239,6 +239,9 @@ extern const char *xlog2_identify(uint8 info);
 extern void issue_xlog_fsync(int fd, XLogSegNo segno, TimeLineID tli);
 
 extern bool RecoveryInProgress(void);
+extern bool XLogUnloggedRelsWereReset(void);
+extern bool XLogUnloggedInvalidationDone(Oid dbid);
+extern void XLogMarkUnloggedInvalidationDone(Oid dbid);
 extern RecoveryState GetRecoveryState(void);
 extern bool XLogInsertAllowed(void);
 extern XLogRecPtr GetXLogInsertRecPtr(void);

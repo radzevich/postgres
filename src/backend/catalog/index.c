@@ -3608,6 +3608,66 @@ index_set_state_flags(Oid indexId, IndexStateFlagsAction action)
 	table_close(pg_index, RowExclusiveLock);
 }
 
+/*
+ * InvalidateResetUnloggedIndexes
+ *
+ * Crash/archive recovery resets every unlogged relation to the (empty) INIT
+ * fork.  For an unlogged index built on a logged (permanent) table -- as
+ * created by CREATE UNLOGGED INDEX -- this leaves the index empty while it is
+ * still marked valid, which would silently produce wrong query results.
+ *
+ * Scan pg_index in the current database and mark every such index invalid, so
+ * the planner ignores it until it is rebuilt with REINDEX.  (We clear only
+ * indisvalid; indisready is left as-is, matching DROP INDEX CONCURRENTLY, so
+ * the empty index is still maintained by DML and a plain REINDEX restores it.)
+ *
+ * Called from InitPostgres once we are connected to a specific database and
+ * XLogUnloggedRelsWereReset() reports that this startup performed the reset.
+ * Must run inside a transaction.  Idempotent: once an index is invalidated the
+ * indisvalid filter skips it on subsequent connections.
+ */
+void
+InvalidateResetUnloggedIndexes(void)
+{
+	Relation	indrel;
+	SysScanDesc scan;
+	HeapTuple	tup;
+	List	   *invalidate = NIL;
+	ListCell   *lc;
+
+	indrel = table_open(IndexRelationId, AccessShareLock);
+	scan = systable_beginscan(indrel, InvalidOid, false, NULL, 0, NULL);
+	while (HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		Form_pg_index idx = (Form_pg_index) GETSTRUCT(tup);
+
+		/* already-invalid indexes need no action (also makes this idempotent) */
+		if (!idx->indisvalid)
+			continue;
+		/* only indexes that recovery actually emptied: unlogged index ... */
+		if (get_rel_persistence(idx->indexrelid) != RELPERSISTENCE_UNLOGGED)
+			continue;
+		/* ... sitting on a logged (permanent) table whose data survived */
+		if (get_rel_persistence(idx->indrelid) != RELPERSISTENCE_PERMANENT)
+			continue;
+
+		invalidate = lappend_oid(invalidate, idx->indexrelid);
+	}
+	systable_endscan(scan);
+	table_close(indrel, AccessShareLock);
+
+	foreach(lc, invalidate)
+	{
+		Oid			indexoid = lfirst_oid(lc);
+
+		index_set_state_flags(indexoid, INDEX_DROP_CLEAR_VALID);
+		ereport(LOG,
+				(errmsg("unlogged index \"%s\" was emptied by crash recovery and marked invalid",
+						get_rel_name(indexoid)),
+				 errhint("Rebuild it with REINDEX.")));
+	}
+}
+
 
 /*
  * IndexGetRelation: given an index's relation OID, get the OID of the
