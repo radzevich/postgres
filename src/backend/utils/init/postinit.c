@@ -1270,6 +1270,17 @@ InitPostgres(const char *in_dbname, Oid dboid,
 	InitializeSession();
 
 	/*
+	 * If crash/archive recovery reset unlogged relations during this startup,
+	 * any unlogged index on a logged table (CREATE UNLOGGED INDEX) is now empty
+	 * but still marked valid.  Invalidate such indexes in this database, inside
+	 * the startup transaction, so the planner ignores them until REINDEX.  Done
+	 * here -- before process_session_preload_libraries() -- so that no
+	 * user-loaded code can run a query against a stale index first.
+	 */
+	if (!bootstrap && OidIsValid(MyDatabaseId) && XLogUnloggedRelsWereReset())
+		InvalidateResetUnloggedIndexes();
+
+	/*
 	 * If this is an interactive session, load any libraries that should be
 	 * preloaded at backend start.  Since those are determined by GUCs, this
 	 * can't happen until GUC settings are complete, but we want it to happen
@@ -1278,21 +1289,6 @@ InitPostgres(const char *in_dbname, Oid dboid,
 	 */
 	if ((flags & INIT_PG_LOAD_SESSION_LIBS) != 0)
 		process_session_preload_libraries();
-
-	/*
-	 * If crash/archive recovery reset unlogged relations during this startup,
-	 * any unlogged index on a logged table (CREATE UNLOGGED INDEX) is now empty
-	 * but still marked valid.  Invalidate such indexes in this database, inside
-	 * the startup transaction, so the planner ignores them until REINDEX.  The
-	 * scan is cheap and idempotent, so doing it per first-connection is safe.
-	 */
-	if (!bootstrap && OidIsValid(MyDatabaseId) &&
-		XLogUnloggedRelsWereReset() &&
-		!XLogUnloggedInvalidationDone(MyDatabaseId))
-	{
-		InvalidateResetUnloggedIndexes();
-		XLogMarkUnloggedInvalidationDone(MyDatabaseId);
-	}
 
 	/* fill in the remainder of this entry in the PgBackendStatus array */
 	if (!bootstrap)

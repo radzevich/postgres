@@ -474,16 +474,8 @@ typedef struct XLogCtlData
 	 * relations to their INIT fork this startup.  Backends read it (no lock; it
 	 * is written before any backend connects) to invalidate now-empty unlogged
 	 * indexes that sit on logged tables.  See XLogUnloggedRelsWereReset().
-	 *
-	 * unloggedInvalDone[] records the databases whose unlogged indexes have
-	 * already been invalidated this postmaster lifetime, so the scan runs only
-	 * once per database (and a later REINDEX is not undone).  Protected by
-	 * info_lck.  An overflow beyond the fixed size merely repeats the (cheap,
-	 * idempotent) scan for the extra databases.
 	 */
 	bool		unloggedRelsReset;
-	int			nUnloggedInvalDone;
-	Oid			unloggedInvalDone[64];	/* == MAX_UNLOGGED_INVAL_DBS */
 
 	/* Time and LSN of last xlog segment switch. Protected by WALWriteLock. */
 	pg_time_t	lastSegSwitchTime;
@@ -6919,58 +6911,6 @@ bool
 XLogUnloggedRelsWereReset(void)
 {
 	return XLogCtl->unloggedRelsReset;
-}
-
-/*
- * Has the post-recovery unlogged-index invalidation already run for this
- * database during the current postmaster lifetime?  Used to run the scan only
- * once per database (so a subsequent REINDEX is not repeatedly undone).
- */
-bool
-XLogUnloggedInvalidationDone(Oid dbid)
-{
-	bool		done = false;
-
-	SpinLockAcquire(&XLogCtl->info_lck);
-	for (int i = 0; i < XLogCtl->nUnloggedInvalDone; i++)
-	{
-		if (XLogCtl->unloggedInvalDone[i] == dbid)
-		{
-			done = true;
-			break;
-		}
-	}
-	SpinLockRelease(&XLogCtl->info_lck);
-	return done;
-}
-
-/*
- * Record that the post-recovery unlogged-index invalidation has run for this
- * database.  If the fixed-size table is full (more databases than expected),
- * we simply don't record it; the only consequence is that the cheap,
- * idempotent scan may run again for that database.
- */
-void
-XLogMarkUnloggedInvalidationDone(Oid dbid)
-{
-	SpinLockAcquire(&XLogCtl->info_lck);
-	if (XLogCtl->nUnloggedInvalDone < (int) lengthof(XLogCtl->unloggedInvalDone))
-	{
-		/* skip if a concurrent backend already recorded it */
-		bool		found = false;
-
-		for (int i = 0; i < XLogCtl->nUnloggedInvalDone; i++)
-		{
-			if (XLogCtl->unloggedInvalDone[i] == dbid)
-			{
-				found = true;
-				break;
-			}
-		}
-		if (!found)
-			XLogCtl->unloggedInvalDone[XLogCtl->nUnloggedInvalDone++] = dbid;
-	}
-	SpinLockRelease(&XLogCtl->info_lck);
 }
 
 /*

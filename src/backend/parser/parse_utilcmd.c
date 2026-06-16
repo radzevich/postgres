@@ -1766,6 +1766,18 @@ generateClonedIndexStmt(RangeVar *heapRel, Relation source_idx,
 	index->reset_default_tblspc = false;
 
 	/*
+	 * Preserve the "unlogged index on a logged table" property (CREATE UNLOGGED
+	 * INDEX) across all clone paths -- ATTACH PARTITION, CREATE TABLE ...
+	 * PARTITION OF, and the recursive partitioned-index build.  Only set it when
+	 * the source index is itself unlogged while its table is permanent; an index
+	 * that is unlogged merely because its table is unlogged needs no flag (the
+	 * clone inherits that from its own table), and leaving the flag false there
+	 * also avoids tripping the constraint checks in DefineIndex().
+	 */
+	index->unlogged = (idxrelrec->relpersistence == RELPERSISTENCE_UNLOGGED &&
+					   get_rel_persistence(indrelid) == RELPERSISTENCE_PERMANENT);
+
+	/*
 	 * We don't try to preserve the name of the source index; instead, just
 	 * let DefineIndex() choose a reasonable name.  (If we tried to preserve
 	 * the name, we'd get duplicate-relation-name failures unless the source

@@ -1542,14 +1542,7 @@ DefineIndex(ParseState *pstate,
 														parentIndex,
 														attmap,
 														NULL);
-
-					/*
-					 * CREATE UNLOGGED INDEX propagates to child partitions:
-					 * generateClonedIndexStmt() builds the child stmt from the
-					 * parent index relation and does not carry the persistence
-					 * request, so copy it explicitly here.
-					 */
-					childStmt->unlogged = stmt->unlogged;
+					/* generateClonedIndexStmt() preserves the unlogged property */
 
 					/*
 					 * Recurse as the starting user ID.  Callee will use that
