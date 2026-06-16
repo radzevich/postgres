@@ -792,6 +792,19 @@ index_create(Relation heapRelation,
 	relpersistence = heapRelation->rd_rel->relpersistence;
 
 	/*
+	 * CREATE UNLOGGED INDEX: the caller requested an unlogged index.  Downgrade
+	 * a permanent table's index to unlogged so it writes no WAL; the heap stays
+	 * durable.  A temporary table's index remains temporary, and an unlogged
+	 * table's index is already unlogged, so only PERMANENT is affected.  Callers
+	 * gate this flag to plain (non-constraint, non-unique) indexes; see
+	 * DefineIndex().  After an unclean shutdown such an index is reset to empty
+	 * and is marked invalid during recovery (see ResetUnloggedRelations()).
+	 */
+	if ((flags & INDEX_CREATE_UNLOGGED) &&
+		relpersistence == RELPERSISTENCE_PERMANENT)
+		relpersistence = RELPERSISTENCE_UNLOGGED;
+
+	/*
 	 * check parameters
 	 */
 	if (indexInfo->ii_NumIndexAttrs < 1)

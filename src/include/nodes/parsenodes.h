@@ -3614,6 +3614,8 @@ typedef struct IndexStmt
 	bool		transformed;	/* true when transformIndexStmt is finished */
 	bool		concurrent;		/* should this be a concurrent index build? */
 	bool		if_not_exists;	/* just do nothing if index already exists? */
+	bool		unlogged;		/* CREATE UNLOGGED INDEX: build the index as
+								 * unlogged (no WAL) even on a logged table */
 	bool		reset_default_tblspc;	/* reset default_tablespace prior to
 										 * executing */
 } IndexStmt;
